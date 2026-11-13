@@ -809,15 +809,10 @@ Error: Signature mismatch:
        is not included in
          sig val g : ('a -> int) -> unit end
        Values do not match:
-         val g :
-           ('a @ [> local] -> 'b @ 'n -> 'c @ [< 'm] -> 'c @ [> 'm]) @ [< many uncontended read_write] ->
-           unit @ [> dynamic]
+         val g : ('a -> 'b -> 'c -> 'c) -> unit
        is not included in
          val g : ('a -> int) -> unit
-       The type
-         "('a @ [> local] -> 'b @ 'n -> 'c @ [< 'm] -> 'c @ [> 'm]) @ [< many uncontended read_write] ->
-         unit @ [> dynamic]"
+       The type "('a -> 'b -> 'c -> 'c) -> unit"
        is not compatible with the type "('a -> int) -> unit"
-       Type "'b @ 'n -> 'c @ [< 'm] -> 'c @ [> 'm]" is not compatible with type
-         "int"
+       Type "'b -> 'c -> 'c" is not compatible with type "int"
 |}]
