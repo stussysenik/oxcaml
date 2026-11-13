@@ -940,6 +940,25 @@ let mode_polymorphism_printing_enabled () =
     is_at_least Mode_polymorphism Alpha
     && is_enabled Mode_polymorphism_printing)
 
+let relevant_modes = ref []
+let got_modes = ref []
+
+let modes_of_types tys =
+  let visited = ref TypeSet.empty in
+  let modes = ref [] in
+  let rec visit ty =
+    if not (TypeSet.mem ty !visited) then begin
+      visited := TypeSet.add ty !visited;
+      Btype.iter_type_expr visit (fun m -> modes := m :: !modes) ty
+    end
+  in
+  List.iter visit tys;
+  !modes
+
+let with_relevant_modes ~relevant ~got f =
+  Misc.protect_refs
+    [R (relevant_modes, relevant); R (got_modes, modes_of_types got)] f
+
 module Internal_names : sig
 
   val reset : unit -> unit
@@ -1071,6 +1090,7 @@ module Variable_names : sig
       it must be zapped (see [equate_with_const_curry]). Must be called
       after [reserve], which decides the elisions. *)
   val is_implied_curry_mode : With_locality.lr -> Curry_mode.t -> bool
+  val is_hidden_mode : With_locality.lr -> bool
   val check_name_of_type : non_gen:bool -> transient_expr -> unit
 
 
@@ -2041,10 +2061,56 @@ end = struct
     | Some (_, edges) -> edges
     | None -> { lower = []; upper = [] }
 
+  let name_of_lower = function
+    | Lower_simple { name; _ } | Lower_comonadic { c_name = name; _ }
+    | Lower_closing_over_to { cls_edge = { name; _ }; _ } -> name
+
+  let name_of_upper = function
+    | Upper_simple { name; _ } | Upper_comonadic { c_name = name; _ } -> name
+
+  (** Whether [m] is one of the modes at fault in a mode error. *)
+  let is_relevant m = List.memq m !relevant_modes
+
+  let is_got m = List.memq m !got_modes
+
+  let is_relevant_got m = is_relevant m && is_got m
+
+  (** Whether only the constraints of [m] involving a relevant mode are
+      printed. *)
+  let is_partial m = is_got m && not (is_relevant m)
+
+  let is_hidden_mode m =
+    is_partial m
+    && begin
+      let { lower; upper } = find_edges (pair_of_mode m) in
+      List.is_empty lower && List.is_empty upper
+    end
+
+  let names_of_edges { lower; upper } =
+    List.map name_of_lower lower @ List.map name_of_upper upper
+
+  (** Drops every edge of a partial mode that does not have a relevant mode
+      as an endpoint, at all of its occurrences. *)
+  let restrict_to_relevant_edges () =
+    let names_of_modes ms =
+      List.concat_map (fun m -> names_of_edges (find_edges (pair_of_mode m))) ms
+    in
+    let mem name names = List.exists (eq_boxedname name) names in
+    let relevant = names_of_modes !relevant_modes in
+    let partial = names_of_modes (List.filter is_partial !got_modes) in
+    let keep name = mem name relevant || not (mem name partial) in
+    edge_table :=
+      List.map (fun (pair, { lower; upper }) ->
+        pair,
+        { lower = List.filter (fun e -> keep (name_of_lower e)) lower;
+          upper = List.filter (fun e -> keep (name_of_upper e)) upper })
+        !edge_table
+
   let is_implied_curry_mode : With_locality.lr -> Curry_mode.t -> bool =
     fun m acc_mode ->
-      if is_generic_curry_mode m then List.memq m !suppressed_curries
-      else equate_with_const_curry m acc_mode
+      not (is_relevant_got m)
+      && (if is_generic_curry_mode m then List.memq m !suppressed_curries
+          else equate_with_const_curry m acc_mode)
 
   type instance_mapping =
     { mode : With_locality.lr;
@@ -2171,6 +2237,7 @@ end = struct
         in
         let hidden =
           match get_desc ty2 with
+          | Tarrow _ when is_relevant_got mret -> false
           | Tarrow _ when is_generic_curry_mode mret ->
             register_curry_mode mret
               ~m_generic:(find_mode_instance mret instances_generic)
@@ -2294,7 +2361,10 @@ end = struct
          (heads_of_mode modes)
     then
       fatal_error "Out_type.name_of_modes: printing an elided curry mode";
-    let bounds = construct_raw_bounds pair in
+    let bounds =
+      if is_partial modes then { lo = ""; hi = "" }
+      else construct_raw_bounds pair
+    in
     Fmt.asprintf "%a" (print_raw_constraints bounds) pair
 
   let substitute ty =
@@ -2396,7 +2466,8 @@ end = struct
       register_visible_modes ty;
       add_visible_paths ();
       add_visible_edges ();
-      suppress_curry_modes ~base ty
+      suppress_curry_modes ~base ty;
+      restrict_to_relevant_edges ()
     end
 
   let reserve ty = reserve_with_base ~base:With_locality.Const.legacy ty
@@ -2612,9 +2683,13 @@ let tree_of_modes_const (modes : Mode.With_locality.Const.t) =
            (Fmt.asprintf "%a" (Mode.With_locality.Const.print_axis ax)))
     Mode.With_locality.Axis.all
 
-let tree_of_modes : With_locality.lr -> Curry_mode.t -> string list =
-  fun modes acc ->
+let tree_of_modes :
+    arg:bool -> With_locality.lr -> Curry_mode.t -> string list =
+  fun ~arg modes acc ->
     match acc with
+    | Variable _ when Variable_names.is_hidden_mode modes ->
+      tree_of_modes_const
+        (With_locality.zap_to_legacy_force ~commit:false ~arg modes)
     | Variable _ ->
       [ (Fmt.asprintf "%s"
             (Variable_names.name_of_modes modes))]
@@ -2662,7 +2737,7 @@ let rec tree_of_modal_typexp mode modal ty =
     match modal with
     | Arrow_return {mode; _} ->
         let acc = curry_mode_of_occurrence ~arg:false mode in
-        Otyp_ret (Orm_any (tree_of_modes mode acc), tree)
+        Otyp_ret (Orm_any (tree_of_modes ~arg:false mode acc), tree)
     | Other _ -> tree
   in
   let ty =
@@ -2707,7 +2782,7 @@ let rec tree_of_modal_typexp mode modal ty =
         let acc_mode = curry_acc acc_mode marg in
         let modal = Arrow_return {acc = acc_mode; mode = mret} in
         let t2 = tree_of_modal_typexp mode modal ty2 in
-        Otyp_arrow (lab, tree_of_modes marg arg_acc, t1, t2)
+        Otyp_arrow (lab, tree_of_modes ~arg:true marg arg_acc, t1, t2)
     | Ttuple labeled_tyl ->
         Otyp_tuple (tree_of_labeled_typlist mode labeled_tyl)
     | Tunboxed_tuple labeled_tyl ->
@@ -2966,12 +3041,12 @@ and tree_of_ret_typ_mutating (acc_mode : Curry_mode.t) m ty=
         (* In this branch we need to print parens. [m] might have undetermined
         axes and we adopt a similar logic to the [marg] above. *)
         let acc_mode = curry_mode_of_occurrence ~arg:false m in
-        (Orm_parens (tree_of_modes m acc_mode), acc_mode)
+        (Orm_parens (tree_of_modes ~arg:false m acc_mode), acc_mode)
       end
     end
   | _ ->
     let acc_mode = curry_mode_of_occurrence ~arg:false m in
-    (Orm_any (tree_of_modes m acc_mode), acc_mode)
+    (Orm_any (tree_of_modes ~arg:false m acc_mode), acc_mode)
 
 and tree_of_typobject_repr fi =
   let (fields, rest) = flatten_fields fi in
