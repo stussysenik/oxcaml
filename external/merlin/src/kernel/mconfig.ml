@@ -19,7 +19,7 @@ type ocaml =
     nopervasives : bool;
     strict_formats : bool;
     syntax_quotations : bool;
-    open_args : Clflags.open_arg list;
+    scope_args : Clflags.scope_arg list;
     ppx : string with_workdir list;
     pp : string with_workdir option;
     warnings : Warnings.state;
@@ -57,13 +57,16 @@ let dump_ocaml x =
       ("nopervasives", `Bool x.nopervasives);
       ("strict_formats", `Bool x.strict_formats);
       ("syntax_quotations", `Bool x.syntax_quotations);
-      ( "open_args",
+      ( "scope_args",
         Json.list
-          (fun (arg : Clflags.open_arg) ->
+          (fun (arg : Clflags.scope_arg) ->
             match arg with
             | Open md -> `Assoc [ ("open", `String md) ]
-            | Open_cmi file -> `Assoc [ ("open-cmi", `String file) ])
-          x.open_args );
+            | Open_cmi file -> `Assoc [ ("open-cmi", `String file) ]
+            | Open_expose path -> `Assoc [ ("open-expose", `String path) ]
+            | Expose (path, name) ->
+              `Assoc [ ("expose", `List [ `String path; `String name ]) ])
+          x.scope_args );
       ("ppx", Json.list (dump_with_workdir Json.string) x.ppx);
       ("pp", Json.option (dump_with_workdir Json.string) x.pp);
       ("warnings", dump_warnings x.warnings);
@@ -1042,13 +1045,31 @@ let ocaml_flags =
        directive" );
     ( "-open",
       Marg.param "module" (fun md ocaml ->
-          { ocaml with open_args = Clflags.Open md :: ocaml.open_args }),
+          { ocaml with scope_args = Clflags.Open md :: ocaml.scope_args }),
       "<module>  Opens the module <module> before typing" );
     ( "-open-cmi",
       Marg.param "file" (fun file ocaml ->
-          { ocaml with open_args = Clflags.Open_cmi file :: ocaml.open_args }),
+          { ocaml with scope_args = Clflags.Open_cmi file :: ocaml.scope_args }),
       "<file>  Opens the module whose compiled interface is <file> before \
        typing" );
+    ( "-open-expose",
+      Marg.param "path" (fun path ocaml ->
+          { ocaml with
+            scope_args = Clflags.Open_expose path :: ocaml.scope_args
+          }),
+      "<path>  Opens the module path <path>, whose head is a hidden \
+       dependency, before typing" );
+    ( "-expose",
+      (fun args ocaml ->
+        match args with
+        | path :: name :: args ->
+          ( args,
+            { ocaml with
+              scope_args = Clflags.Expose (path, name) :: ocaml.scope_args
+            } )
+        | _ -> failwith "expects a path and a module name"),
+      "<path> <name>  Refer to the module path <path>, whose head is a hidden \
+       dependency, as <name>" );
     ( "-ppx",
       marg_commandline (fun command ocaml ->
           { ocaml with ppx = command :: ocaml.ppx }),
@@ -1152,7 +1173,7 @@ let initial =
         nopervasives = false;
         strict_formats = false;
         syntax_quotations = Config.syntax_quotations;
-        open_args = [];
+        scope_args = [];
         ppx = [];
         pp = None;
         warnings = Warnings.backup ();
