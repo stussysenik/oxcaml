@@ -2946,8 +2946,7 @@ let fundecl fundecl =
   if (not Config.no_stack_checks) && String.equal !Clflags.runtime_variant "d"
   then
     emit_call
-      (Cmm.global_symbol ~ty:Cmm.typ_code_pointer
-         "caml_assert_stack_invariants");
+      (Cmm.global_symbol ~ty:Cmm.typ_code_pointer "caml_assert_stack_invariants");
   let fun_body_start = current_output_pos () in
   emit_all ~first:true ~fallthrough:true fundecl.fun_body;
   X86_proc.peephole_optimize_from fun_body_start;

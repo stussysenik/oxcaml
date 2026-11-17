@@ -1744,8 +1744,7 @@ let box_float32 dbg mode exp =
     ( Calloc (mode, Alloc_block_kind_float32),
       [ alloc_boxedfloat32_header mode dbg;
         Cconst_symbol
-          ( global_symbol ~ty:typ_out_of_heap_data_pointer caml_float32_ops,
-            dbg );
+          (global_symbol ~ty:typ_out_of_heap_data_pointer caml_float32_ops, dbg);
         exp ],
       dbg )
 
