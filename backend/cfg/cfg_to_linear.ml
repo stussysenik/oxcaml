@@ -179,7 +179,7 @@ let linearize_terminator (func : string)
                { func =
                    { sym_name = func;
                      sym_global = Local;
-                     sym_type = Cmm.typ_int
+                     sym_type = Cmm.typ_code_pointer
                    }
                }) ],
         Some destination )

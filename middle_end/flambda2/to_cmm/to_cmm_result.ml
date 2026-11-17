@@ -93,7 +93,7 @@ let symbol_of_code_id res code_id ~currently_in_inlined_body : Cmm.symbol =
     then Cmm.Local
     else Cmm.Global
   in
-  { sym_name; sym_global; sym_type = Cmm.typ_int }
+  { sym_name; sym_global; sym_type = Cmm.typ_code_pointer }
 
 (* *)
 
@@ -163,7 +163,7 @@ let define_module_symbol_if_missing r =
     let linkage_name =
       Linkage_name.to_string (Symbol.linkage_name r.module_symbol)
     in
-    let sym = Cmm.global_symbol ~ty:Cmm.typ_int linkage_name in
+    let sym = Cmm.global_symbol ~ty:Cmm.typ_static_block linkage_name in
     let l = C.emit_block sym (C.black_block_header 0 0) [] in
     set_data r l
 
@@ -195,6 +195,6 @@ let to_cmm r =
   in
   let function_phrases = List.map (fun f -> C.cfunction f) sorted_functions in
   (* Translate roots to Cmm symbols *)
-  let roots = List.map (symbol r ~ty:Cmm.typ_int) r.gc_roots in
+  let roots = List.map (symbol r ~ty:Cmm.typ_static_block) r.gc_roots in
   (* Return the data list, gc roots and function declarations *)
   { data_items = r.data_list; gc_roots = roots; functions = function_phrases }
