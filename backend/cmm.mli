@@ -36,7 +36,8 @@ type machtype_component = Cmx_format.machtype_component =
      of a heap block, an infix pointer if it is preceded by the correct
      infix header, or a 2n+1 encoded integer.
    - [Int] is for integers (not necessarily 2n+1 encoded).
-   - [Static_block] is for OCaml blocks that don't need to be GC scanned.
+   - [Static_block] is for pointers to OCaml blocks that don't need to be GC
+     roots.
    - [Addr] denotes pointers that are neither [Val] nor [Int], i.e.
      pointers into the heap that point in the middle of a heap block.
      Such derived pointers are produced by e.g. array indexing.
