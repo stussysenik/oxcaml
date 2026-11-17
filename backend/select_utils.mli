@@ -313,6 +313,12 @@ val insert_moves :
 val insert_move_args :
   environment -> Sub_cfg.t -> Reg.t array -> Reg.t array -> int -> unit
 
+val call_arg_locations :
+  Cfg.func_call_operation -> Reg.t array -> Reg.t array * Reg.t array * int
+
+val call_arg_for_terminator :
+  Cfg.func_call_operation -> Reg.t array -> Reg.t array -> Reg.t array
+
 val insert_move_results :
   environment -> Sub_cfg.t -> Reg.t array -> Reg.t array -> int -> unit
 
