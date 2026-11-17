@@ -2645,8 +2645,8 @@ let emit_instr ~first ~last ~fallthrough i =
     (* zero-extend eax *)
     I.or_ rdx (res i 0)
     (* combine high and low into rax *)
-  | Lop (Specific Itrace_pc_guard_gate) -> Emit_sancov.emit_gate ~res:(res i 0)
-  | Lop (Specific (Itrace_pc_guard _)) ->
+  | Lop Trace_pc_guard_gate -> Emit_sancov.emit_gate ~res:(res i 0)
+  | Lop (Trace_pc_guard _) ->
     Emit_sancov.emit_call ~live:i.live ~move ~emit_call
   | Lop (Specific Ilfence) -> I.lfence ()
   | Lop (Specific Isfence) -> I.sfence ()
