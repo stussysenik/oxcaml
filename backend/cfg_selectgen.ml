@@ -1492,66 +1492,48 @@ module Make (Target : Cfg_selectgen_target_intf.S) = struct
     | Ok (simple_args, env) -> (
       let label_after = Cmm.new_label () in
       let new_op, new_args = select_operation op simple_args dbg ~label_after in
-      match new_op with
-      | Terminator (Call { op = Indirect callees; label_after } as term) ->
-        let** r1 = emit_tuple env sub_cfg new_args in
-        let rd = Reg.createv ty in
-        let rarg = Array.sub r1 1 (Array.length r1 - 1) in
-        let loc_arg, stack_ofs_args = Proc.loc_arguments (Reg.typv rarg) in
-        let loc_res, stack_ofs_res = Proc.loc_results_call (Reg.typv rd) in
-        let stack_ofs = Stdlib.Int.max stack_ofs_args stack_ofs_res in
-        if stack_ofs = 0 && SU.trap_stack_is_empty env
-        then (
-          let call = Cfg.Tailcall_func (Indirect callees) in
-          SU.insert_moves env sub_cfg rarg loc_arg;
-          SU.insert_debug' env sub_cfg call dbg
-            (Array.append [| r1.(0) |] loc_arg)
-            [||])
-        else (
-          SU.insert_move_args env sub_cfg rarg loc_arg stack_ofs;
-          SU.insert_debug' env sub_cfg term dbg
-            (Array.append [| r1.(0) |] loc_arg)
-            loc_res;
-          Sub_cfg.add_never_block sub_cfg ~label:label_after;
-          SU.set_traps_for_raise env;
-          SU.insert_move_results env sub_cfg loc_res rd stack_ofs;
-          insert_return env sub_cfg (Ok rd) (SU.pop_all_traps env))
-      | Terminator (Call { op = Direct func; label_after } as term) ->
-        let** r1 = emit_tuple env sub_cfg new_args in
-        let rd = Reg.createv ty in
-        let loc_arg, stack_ofs_args = Proc.loc_arguments (Reg.typv r1) in
-        let loc_res, stack_ofs_res = Proc.loc_results_call (Reg.typv rd) in
-        let stack_ofs = Stdlib.Int.max stack_ofs_args stack_ofs_res in
-        if
-          String.equal func.sym_name !SU.current_function_name
-          && SU.trap_stack_is_empty env
-        then (
-          let call = Cfg.Tailcall_self { destination = env.SU.tailrec_label } in
-          let loc_arg' =
-            assert (stack_ofs >= 0);
-            if stack_ofs = 0 then loc_arg else Proc.loc_parameters (Reg.typv r1)
-          in
-          SU.insert_moves env sub_cfg r1 loc_arg';
-          SU.insert_debug' env sub_cfg call dbg loc_arg' [||])
-        else if stack_ofs = 0 && SU.trap_stack_is_empty env
-        then (
-          let call = Cfg.Tailcall_func (Direct func) in
-          SU.insert_moves env sub_cfg r1 loc_arg;
-          SU.insert_debug' env sub_cfg call dbg loc_arg [||])
-        else (
-          SU.insert_move_args env sub_cfg r1 loc_arg stack_ofs;
-          SU.insert_debug' env sub_cfg term dbg loc_arg loc_res;
-          Sub_cfg.add_never_block sub_cfg ~label:label_after;
-          SU.set_traps_for_raise env;
-          SU.insert_move_results env sub_cfg loc_res rd stack_ofs;
-          insert_return env sub_cfg (Ok rd) (SU.pop_all_traps env))
-      | Basic _
-      | Terminator
-          ( Never | Always _ | Parity_test _ | Truth_test _ | Float_test _
-          | Int_test _ | Switch _ | Return | Raise _ | Tailcall_self _
-          | Tailcall_func _ | Invalid _ | External_call_no_return _ | Prim _ )
+      let term, call, label_after =
+        match new_op with
+        | Terminator (Call { op; label_after } as term) -> term, op, label_after
+        | Basic _
+        | Terminator
+            ( Never | Always _ | Parity_test _ | Truth_test _ | Float_test _
+            | Int_test _ | Switch _ | Return | Raise _ | Tailcall_self _
+            | Tailcall_func _ | Invalid _ | External_call_no_return _ | Prim _
+              ) ->
+          Misc.fatal_error "Cfg_selectgen.emit_tail"
+      in
+      let** r1 = emit_tuple env sub_cfg new_args in
+      let rd = Reg.createv ty in
+      let rarg, loc_arg, stack_ofs_args = SU.call_arg_locations call r1 in
+      let loc_res, stack_ofs_res = Proc.loc_results_call (Reg.typv rd) in
+      let stack_ofs = Stdlib.Int.max stack_ofs_args stack_ofs_res in
+      match call with
+      | Direct func
+        when String.equal func.sym_name !SU.current_function_name
+             && SU.trap_stack_is_empty env ->
+        let call = Cfg.Tailcall_self { destination = env.SU.tailrec_label } in
+        let loc_arg =
+          assert (stack_ofs >= 0);
+          if stack_ofs = 0 then loc_arg else Proc.loc_parameters (Reg.typv rarg)
+        in
+        SU.insert_moves env sub_cfg rarg loc_arg;
+        SU.insert_debug' env sub_cfg call dbg loc_arg [||]
+      | (Direct _ | Indirect _) when stack_ofs = 0 && SU.trap_stack_is_empty env
         ->
-        Misc.fatal_error "Cfg_selectgen.emit_tail")
+        SU.insert_moves env sub_cfg rarg loc_arg;
+        SU.insert_debug' env sub_cfg (Cfg.Tailcall_func call) dbg
+          (SU.call_arg_for_terminator call r1 loc_arg)
+          [||]
+      | Direct _ | Indirect _ ->
+        SU.insert_move_args env sub_cfg rarg loc_arg stack_ofs;
+        SU.insert_debug' env sub_cfg term dbg
+          (SU.call_arg_for_terminator call r1 loc_arg)
+          loc_res;
+        SU.set_traps_for_raise env;
+        Sub_cfg.add_never_block sub_cfg ~label:label_after;
+        SU.insert_move_results env sub_cfg loc_res rd stack_ofs;
+        insert_return env sub_cfg (Ok rd) (SU.pop_all_traps env))
 
   and emit_tail_ifthenelse env sub_cfg econd (_ifso_dbg : Debuginfo.t) ifso_a
       eif (_ifnot_dbg : Debuginfo.t) ifnot_a eelse (_dbg : Debuginfo.t) =
