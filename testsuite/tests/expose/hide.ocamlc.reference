@@ -1,0 +1,4 @@
+File "hide.ml", line 4, characters 8-11:
+4 | let z = Bar.x
+            ^^^
+Error: Unbound module Bar

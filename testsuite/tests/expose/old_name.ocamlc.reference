@@ -1,0 +1,4 @@
+File "old_name.ml", line 1, characters 8-11:
+1 | let y = Bar.x
+            ^^^
+Error: Unbound module Bar

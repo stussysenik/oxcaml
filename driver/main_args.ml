@@ -196,6 +196,8 @@ let mk_Ix f =
  \     (Like -I, but indicates that cmx files for modules in <dir> are\n\
  \     always available)"
 
+(* CR-soon zqian: [-H] and its sibling flags ([-H-manifest], [-H-file],
+   [-Hx-file]) will be removed. *)
 let mk_H f =
   "-H", Arg.String f,
   "<dir>  Add <dir> to the list of \"hidden\" include directories\n\
@@ -523,6 +525,21 @@ let mk_open_cmi f =
   "-open-cmi", Arg.String f,
   "<file.cmi>  Same as -open, but reads the signature from <file.cmi>\n\
   \    rather than looking up a module on the include path"
+
+let mk_open_expose f =
+  "-open-expose", Arg.String f,
+  "<path>  Same as -open, for a module path <path> whose head is a hidden\n\
+  \    dependency, which itself stays hidden"
+
+let mk_expose f =
+  let orig = ref "" in
+  "-expose",
+    Arg.Tuple [
+      Arg.String (fun s -> orig := s);
+      Arg.String (fun s -> f !orig s);
+    ],
+    "<path> <name>  Refer to the module path <path>, whose head is a hidden\n\
+    \    dependency, as <name>"
 
 let mk_output_obj f =
   "-output-obj", Arg.Unit f, " Output an object file instead of an executable"
@@ -1229,6 +1246,8 @@ module type Common_options = sig
   val _nocwd : unit -> unit
   val _open : string -> unit
   val _open_cmi : string -> unit
+  val _open_expose : string -> unit
+  val _expose : string -> string -> unit
   val _ppx : string -> unit
   val _keywords: string -> unit
   val _principal : unit -> unit
@@ -1596,6 +1615,8 @@ struct
     mk_use_persistent_deps F._use_persistent_deps;
     mk_open F._open;
     mk_open_cmi F._open_cmi;
+    mk_open_expose F._open_expose;
+    mk_expose F._expose;
     mk_output_obj F._output_obj;
     mk_output_complete_obj F._output_complete_obj;
     mk_output_complete_exe F._output_complete_exe;
@@ -1725,6 +1746,8 @@ struct
     mk_nopervasives F._nopervasives;
     mk_open F._open;
     mk_open_cmi F._open_cmi;
+    mk_open_expose F._open_expose;
+    mk_expose F._expose;
     mk_ppx F._ppx;
     mk_keywords F._keywords;
     mk_principal F._principal;
@@ -1897,6 +1920,8 @@ struct
     mk_use_persistent_deps F._use_persistent_deps;
     mk_open F._open;
     mk_open_cmi F._open_cmi;
+    mk_open_expose F._open_expose;
+    mk_expose F._expose;
     mk_output_obj F._output_obj;
     mk_output_complete_obj F._output_complete_obj;
     mk_p F._p;
@@ -2081,6 +2106,8 @@ module Make_opttop_options (F : Opttop_options) = struct
     mk_o4 F._o4;
     mk_open F._open;
     mk_open_cmi F._open_cmi;
+    mk_open_expose F._open_expose;
+    mk_expose F._expose;
     mk_ppx F._ppx;
     mk_principal F._principal;
     mk_no_principal F._no_principal;
@@ -2194,6 +2221,8 @@ struct
     mk_nocwd F._nocwd;
     mk_open F._open;
     mk_open_cmi F._open_cmi;
+    mk_open_expose F._open_expose;
+    mk_expose F._expose;
     mk_pp F._pp;
     mk_ppx F._ppx;
     mk_principal F._principal;
@@ -2315,8 +2344,10 @@ module Default = struct
     let _nostdlib = set no_std_include
     let _no_auto_include_otherlibs = set no_auto_include_otherlibs
     let _nocwd = set no_cwd
-    let _open s = open_args := Open s :: !open_args
-    let _open_cmi s = open_args := Open_cmi s :: !open_args
+    let _open s = scope_args := Open s :: !scope_args
+    let _open_cmi s = scope_args := Open_cmi s :: !scope_args
+    let _open_expose s = scope_args := Open_expose s :: !scope_args
+    let _expose orig name = scope_args := Expose (orig, name) :: !scope_args
     let _principal = set principal
     let _rectypes = set recursive_types
     let _safer_matching = set safer_matching

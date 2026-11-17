@@ -289,6 +289,7 @@ type lookup_error =
   | Unbound_constructor of Longident.t
   | Unbound_label of Longident.t * record_form_packed * label_usage
   | Unbound_module of Longident.t
+  | Module_not_hidden of string
   | Unbound_class of Longident.t
   | Unbound_modtype of Longident.t
   | Unbound_cltype of Longident.t
@@ -605,6 +606,16 @@ val open_pers_signature: string -> t -> Path.t * t
    directly (bypassing the include path) and ignores any in-scope module of
    the same name. Used to implement [-open-cmi]. *)
 val open_pers_signature_cmi: string -> t -> Path.t * t
+
+(* [expose_module ~loc name path env] makes the module name [name] refer to
+   the module at [path]. The head of [path] must be a persistent module, and
+   a hidden dependency. [name] is looked up when it is about to be treated as
+   a persistent module. Used to implement [-expose]. *)
+val expose_module: loc:Location.t -> string -> Path.t -> t -> unit
+
+(* Opens the module at the given path, under the same requirements as
+   [expose_module]. Used to implement [-open-expose]. *)
+val open_exposed_module: loc:Location.t -> Path.t -> t -> t
 
 val remove_last_open: Path.t -> t -> t option
 
