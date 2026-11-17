@@ -138,7 +138,8 @@ let terminator_body_with_args ?(print_reg = Printreg.reg) ?(args = [||])
          { func =
              { sym_name =
                  Printf.sprintf "self(%s)" (Label.to_string destination);
-               sym_global = Local
+               sym_global = Local;
+               sym_type = Cmm.typ_int
              }
          })
   | Tailcall_func call ->

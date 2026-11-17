@@ -223,7 +223,8 @@ val equal_is_global : is_global -> is_global -> bool
    be resolved early) *)
 type symbol =
   { sym_name : string;
-    sym_global : is_global
+    sym_global : is_global;
+    sym_type : machtype
   }
 
 val equal_symbol : symbol -> symbol -> bool
@@ -552,7 +553,7 @@ type vec512_bits =
     word7 : int64
   }
 
-val global_symbol : string -> symbol
+val global_symbol : ty:machtype -> string -> symbol
 
 type ccatch_flag =
   | Normal
@@ -578,7 +579,7 @@ and expression =
   | Cconst_vec256 of vec256_bits * Debuginfo.t
   | Cconst_vec512 of vec512_bits * Debuginfo.t
   | Cconst_mask of int64 * Debuginfo.t
-  | Cconst_symbol of symbol * machtype * Debuginfo.t
+  | Cconst_symbol of symbol * Debuginfo.t
   | Cvar of Backend_var.t
   | Clet of Backend_var.With_provenance.t * expression * expression
   | Cphantom_let of

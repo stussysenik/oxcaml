@@ -216,8 +216,7 @@ end = struct
             in
             let env, res, updates =
               C.make_update env res dbg update_kind
-                ~symbol:
-                  (C.symbol ~dbg ~ty:Cmm.typ_int closure_symbol_for_updates)
+                ~symbol:(C.symbol ~dbg closure_symbol_for_updates)
                 v
                 ~index:(slot_offset - function_slot_offset_for_updates)
                 ~prev_updates:updates
@@ -245,7 +244,9 @@ end = struct
           let function_symbol =
             Function_slot.Map.find function_slot closure_symbols
           in
-          List.rev_append (P.define_symbol (R.symbol res function_symbol)) acc
+          List.rev_append
+            (P.define_symbol (R.symbol res ~ty:Cmm.typ_int function_symbol))
+            acc
       in
       match code_id with
       | Code_id { code_id; only_full_applications } -> (
@@ -414,7 +415,7 @@ module Dynamic = Make_layout_filler (struct
   let infix_header ~dbg ~function_slot_offset =
     C.alloc_infix_header function_slot_offset dbg
 
-  let term_of_symbol ~dbg sym = C.symbol ~dbg ~ty:Cmm.typ_int sym
+  let term_of_symbol ~dbg sym = C.symbol ~dbg sym
 
   let define_symbol _ = assert false
 end)
@@ -685,7 +686,8 @@ let let_static_set_of_closures0 env res closure_symbols
     with
     | Some (function_slot_offset, function_slot) -> (
       match Function_slot.Map.find function_slot closure_symbols with
-      | closure_symbol -> function_slot_offset, R.symbol res closure_symbol
+      | closure_symbol ->
+        function_slot_offset, R.symbol res ~ty:Cmm.typ_int closure_symbol
       | exception Not_found ->
         Misc.fatal_errorf "No closure symbol for function slot %a"
           Function_slot.print function_slot)
@@ -776,8 +778,9 @@ let lift_set_of_closures env res ~body ~bound_vars layout set
     List.fold_left2
       (fun (env, res) cid v ->
         let sym =
-          C.symbol ~dbg ~ty:Cmm.typ_int
-            (R.symbol res (Function_slot.Map.find cid closure_symbols))
+          C.symbol ~dbg
+            (R.symbol res ~ty:Cmm.typ_int
+               (Function_slot.Map.find cid closure_symbols))
         in
         Env.bind_variable env res v ~defining_expr:sym
           ~free_vars_of_defining_expr:Backend_var.Set.empty
