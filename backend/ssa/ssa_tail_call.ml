@@ -33,9 +33,10 @@ open Ssa.Export
 open Ssa_reducer
 
 (** Detects [Call] terminators whose continuation does nothing but [Return] the
-    call's results, and whose enclosing block has an empty trap stack. Rewrites
-    them as a self-recursive [Continue (Goto entry)] back-edge (when the callee
-    is the current function by name) or a tail [Call] (continuation [Return]).
+    call's results or is [Unreachable] (the callee never returns), and whose
+    enclosing block has an empty trap stack. Rewrites them as a self-recursive
+    [Continue (Goto entry)] back-edge (when the callee is the current function
+    by name) or a tail [Call] (continuation [Return]).
 
     The per-call predicates (empty trap stack, [stack_offsets_zero], no stack
     check for self-calls) are equivalent to the checks in

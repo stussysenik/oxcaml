@@ -2768,6 +2768,7 @@ end = struct
           let k = Witness.Probe { name; handler_code_sym } in
           transform_call t ~next ~exn handler_code_sym k ~desc dbg
         | Call { op; _ } -> transform_func_call t ~next ~exn op dbg
+        | Call_no_return op -> transform_func_call t ~next:Value.bot ~exn op dbg
         | Invalid _ -> next
 
       let terminator next ~exn (i : Cfg.terminator Cfg.instruction) t =
@@ -2847,8 +2848,8 @@ let drop_invalid_successors cfg_with_layout =
         | Invalid { label_after = None; _ }
         | Prim _ | Never | Always _ | Parity_test _ | Truth_test _
         | Float_test _ | Int_test _ | Switch _ | Return | Raise _
-        | Tailcall_self _ | Tailcall_func _ | External_call_no_return _ | Call _
-          ->
+        | Tailcall_self _ | Tailcall_func _ | Call_no_return _
+        | External_call_no_return _ | Call _ ->
           ());
     if not !modified
     then cfg_with_layout
