@@ -340,6 +340,7 @@ let rec print_value path ty expr =
     apply
       (qualified_ident "Printf" "printf")
       [Ast_helper.Exp.constant (Ast_helper.Const.string "%b "); expr]
+  | Ty.Arrow _ -> unit_
 
 and print_sum path sum expr =
   let cases =
