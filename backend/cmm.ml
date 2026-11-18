@@ -179,8 +179,6 @@ let ge_component comp1 comp2 =
   | Vec256, Vec256 -> true
   | Vec512, Vec512 -> true
   | Mask, Mask -> true
-  | ( (Int | Addr | Val | Static_block),
-      (Float | Float32 | Vec128 | Vec256 | Vec512 | Mask) )
   | Code_pointer, Out_of_heap_data_pointer
   | Out_of_heap_data_pointer, Code_pointer
   | ( (Code_pointer | Out_of_heap_data_pointer),
@@ -190,6 +188,8 @@ let ge_component comp1 comp2 =
       | Vec512 | Mask ),
       (Code_pointer | Out_of_heap_data_pointer) ) ->
     false
+  | ( (Int | Addr | Val | Static_block),
+      (Float | Float32 | Vec128 | Vec256 | Vec512 | Mask) )
   | ( (Float | Float32 | Vec128 | Vec256 | Vec512 | Mask),
       (Int | Addr | Val | Static_block) )
   | (Float | Float32 | Vec256 | Vec512 | Mask), (Vec128 | Vec256 | Vec512)
