@@ -938,6 +938,7 @@ type lookup_error =
   | Unbound_constructor of Longident.t
   | Unbound_label of Longident.t * record_form_packed * label_usage
   | Unbound_module of Longident.t
+  | Module_not_hidden of string
   | Unbound_class of Longident.t
   | Unbound_modtype of Longident.t
   | Unbound_cltype of Longident.t
@@ -1387,6 +1388,11 @@ let check_pers_mod ~allow_hidden ~loc name =
   Persistent_env.check ~allow_hidden !persistent_env
     read_sign_of_cmi short_paths_components ~loc name
 
+(* The module names made visible by [-expose], with the path each refers to.
+   A name is looked up here when it is about to be treated as a persistent
+   module. *)
+let exposed_modules : Path.t String.Map.t ref = s_ref String.Map.empty
+
 let crc_of_unit name =
   Persistent_env.crc_of_unit !persistent_env name
 
@@ -1420,6 +1426,7 @@ let reset_cache ~preserve_persistent_env =
   Current_unit.unset ();
   if not preserve_persistent_env then
     Persistent_env.clear !persistent_env;
+  exposed_modules := String.Map.empty;
   reset_declaration_caches ();
   ()
 
@@ -3984,13 +3991,14 @@ type _ load =
   | Don't_load : unit load
 
 let lookup_global_name_module_no_locks
-      (type a) (load : a load) ~errors ~use ~loc name env =
+      (type a) (load : a load) ?(allow_hidden = false) ~errors ~use ~loc name
+      env =
   match load with
   | Don't_load ->
-      check_pers_mod ~allow_hidden:false ~loc name;
+      check_pers_mod ~allow_hidden ~loc name;
       Pident (Ident.create_global name), (() : a)
   | Load -> begin
-      match find_pers_mod ~allow_hidden:false name ~allow_excess_args:false with
+      match find_pers_mod ~allow_hidden name ~allow_excess_args:false with
       | mda ->
           let path = Pident (global_ident_of_loaded name) in
           use_module ~use ~loc path mda;
@@ -4001,6 +4009,13 @@ let lookup_global_name_module_no_locks
       | exception Persistent_env.Error err ->
           may_lookup_error errors loc env (Error_from_persistent_env err)
     end
+
+let find_exposed_module path env =
+  match path with
+  | Pdot (p, s) ->
+      let sc = find_structure_components p env in
+      NameMap.find s sc.comp_modules
+  | Pident _ | Papply _ | Pextra_ty _ -> raise Not_found
 
 let lookup_ident_module (type a) (load : a load) ~errors ~use ~loc s env =
   let path, locks, data =
@@ -4013,6 +4028,19 @@ let lookup_ident_module (type a) (load : a load) ~errors ~use ~loc s env =
     end
     | exception Not_found ->
         may_lookup_error errors loc env (Unbound_module (Lident s))
+  in
+  let s, allow_hidden, path, data =
+    match data with
+    | Mod_local _ | Mod_unbound _ -> s, false, path, data
+    | Mod_persistent ->
+        match String.Map.find_opt s !exposed_modules with
+        | None -> s, false, path, data
+        | Some (Pident id) -> Ident.name id, true, path, data
+        | Some path ->
+            match find_exposed_module path env with
+            | mda -> s, false, path, wrap_module mda
+            | exception Not_found ->
+                may_lookup_error errors loc env (Unbound_module (Lident s))
   in
   match data with
   | Mod_local (mda, alias_locks) -> begin
@@ -4034,7 +4062,8 @@ let lookup_ident_module (type a) (load : a load) ~errors ~use ~loc s env =
         Global_module.Name.create_no_args (Compilation_unit.Name.of_string s)
       in
       let path, a =
-        lookup_global_name_module_no_locks load ~errors ~use ~loc name env
+        lookup_global_name_module_no_locks load ~allow_hidden ~errors ~use ~loc
+          name env
       in
       let mode =
         match load with
@@ -4759,6 +4788,23 @@ let open_pers_signature_cmi filename env =
   let env = add_components None path env comps locks in
   path, env
 
+let check_exposed_path ~loc path env =
+  let head = Path.head path in
+  if not (Ident.is_global head) then invalid_arg "Env.check_exposed_path";
+  let name = Ident.name head in
+  match Load_path.find_normalized_with_visibility (name ^ ".cmi") with
+  | _, Hidden -> ()
+  | _, Visible _ -> lookup_error loc env (Module_not_hidden name)
+  | exception Not_found -> ()
+
+let expose_module ~loc name path env =
+  check_exposed_path ~loc path env;
+  exposed_modules := String.Map.add name path !exposed_modules
+
+let open_exposed_module ~loc path env =
+  check_exposed_path ~loc path env;
+  open_signature_by_path path env
+
 let open_signature
     ~used_slot
     ~loc ~toplevel
@@ -5321,6 +5367,19 @@ let find_all_simple_list proj1 proj2 f lid env acc =
 let fold_modules f lid env acc =
   match lid with
   | None ->
+      let acc =
+        String.Map.fold
+          (fun name p acc ->
+             match p with
+             | Pident id -> begin
+                 let modname = Ident.to_global_exn id in
+                 match Persistent_env.find_in_cache !persistent_env modname with
+                 | None -> acc
+                 | Some mda -> f name p mda.mda_declaration acc
+               end
+             | Pdot _ | Papply _ | Pextra_ty _ -> acc)
+          !exposed_modules acc
+      in
       IdTbl.fold_name wrap_module
         (fun name (p, entry) acc ->
            match entry with
@@ -5643,6 +5702,8 @@ let report_lookup_error_doc loc env = function
        "@{<ralign>Unbound type constructor @}%a"
        quoted_longident lid
        (spellcheck extract_visible_types env lid)
+  | Module_not_hidden name ->
+      Location.errorf ~loc "The module %a is not hidden." Style.inline_code name
   | Unbound_module lid -> begin
       let main ppf =
         fprintf ppf "@{<ralign>Unbound module @}%a" quoted_longident lid in
