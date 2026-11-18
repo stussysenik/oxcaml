@@ -1667,6 +1667,9 @@ let emit_instr env i =
     assert (
       Cmm.equal_memory_chunk memory_chunk Word_int
       || Cmm.equal_memory_chunk memory_chunk Word_val
+      || Cmm.equal_memory_chunk memory_chunk Word_static_block
+      || Cmm.equal_memory_chunk memory_chunk Word_code_pointer
+      || Cmm.equal_memory_chunk memory_chunk Word_out_of_heap_data_pointer
       || not is_atomic);
     let dst = i.res.(0) in
     let base =

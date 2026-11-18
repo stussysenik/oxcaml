@@ -553,7 +553,8 @@ let chunk_of_machtype_component : Cmm.machtype_component -> Cmm.memory_chunk =
   | Vec256 -> Twofiftysix_unaligned
   | Vec512 -> Fivetwelve_unaligned
   | Mask -> Word_mask
-  | Val | Addr | Int -> Word_val
+  | Val | Addr -> Word_val
+  | Int -> Word_int
   | Static_block -> Word_static_block
   | Code_pointer -> Word_code_pointer
   | Out_of_heap_data_pointer -> Word_out_of_heap_data_pointer
