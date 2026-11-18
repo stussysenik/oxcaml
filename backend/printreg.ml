@@ -41,7 +41,7 @@ let reg ppf r =
     | Val -> "V"
     | Addr -> "A"
     | Int -> "I"
-    | Static_block -> "S"
+    | Static_block -> "B"
     | Code_pointer -> "C"
     | Out_of_heap_data_pointer -> "P"
     | Float -> "F"

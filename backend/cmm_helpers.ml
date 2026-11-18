@@ -2620,7 +2620,7 @@ let machtype_identifier t =
     match component with
     | Val -> 'V'
     | Int -> 'I'
-    | Static_block -> 'S'
+    | Static_block -> 'B'
     | Code_pointer -> 'C'
     | Out_of_heap_data_pointer -> 'P'
     | Float -> 'F'
