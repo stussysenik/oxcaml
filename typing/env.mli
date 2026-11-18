@@ -120,6 +120,12 @@ val find_class: Path.t -> t -> class_declaration
 val find_cltype: Path.t -> t -> class_type_declaration
 val find_jkind: Path.t -> t -> jkind_declaration
 
+(** [same_type_lookups env1 env2] is a cheap, conservative test that
+    [find_type] and [find_jkind] give the same results in [env1] and [env2]:
+    it only holds if the tables they read are physically equal, up to the
+    locks that bind nothing (added for closures, regions, ...). *)
+val same_type_lookups: t -> t -> bool
+
 val find_ident_constructor: Ident.t -> t -> constructor_description
 val find_ident_label: 'rcd record_form -> Ident.t -> t -> 'rcd gen_label_description
 

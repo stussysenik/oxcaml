@@ -209,22 +209,123 @@ module Solver = struct
 
   let global_ty_to_kind : Ldd.node TyTbl.t = TyTbl.create 1
 
-  let global_constr_to_coeffs : (Ldd.node * Ldd.node array) ConstrTbl.t =
-    ConstrTbl.create 1
+  (* Constructor kinds are kept across contexts, unlike [ty_to_kind]: a
+     constructor's kind only depends on the environment's declarations, on the
+     lookup function, and on whether [rigid_name] rounds up, so there is one
+     cache per mode family, cleared when any of those changes.
+
+     The tables are not backtracked, so an entry may only be kept if it does
+     not depend on state that unification or backtracking can change. An entry
+     is not kept ([reusable <- false]) if its computation:
+     - met a non-generic type (which may be unified later, or stand for a
+       placeholder in [Round_up_except_vars]),
+     - raised (leaving unsolved recursion placeholders behind),
+     or if the table was used in another mode family ([reset_for_mode]).
+     For the same reason, declarations' kinds are computed independently of
+     the enclosing [ty_to_kind], and greatest fixpoints are solved as soon as
+     the outermost [constr_kind] returns. *)
+  type constr_cache =
+    { coeffs : (Ldd.node * Ldd.node array) ConstrTbl.t;
+      mutable cache_env : Env.t option;
+      mutable cache_lookup_of_env : (Env.t -> Path.t -> constr_decl) option;
+      mutable reusable : bool;
+      mutable last_ctx : ctx option
+          (** The last context created for this cache, reused when the mode and
+              the environment are physically the same. *)
+    }
+
+  let new_constr_cache () =
+    { coeffs = ConstrTbl.create 64;
+      cache_env = None;
+      cache_lookup_of_env = None;
+      reusable = false;
+      last_ctx = None
+    }
+
+  let normal_constr_cache = new_constr_cache ()
+
+  let round_up_constr_cache = new_constr_cache ()
+
+  let constr_cache_of_mode = function
+    | Normal | Normal_except_vars _ -> normal_constr_cache
+    | Round_up | Round_up_except_vars _ -> round_up_constr_cache
+
+  let mark_not_reusable (coeffs : (Ldd.node * Ldd.node array) ConstrTbl.t) =
+    if coeffs == normal_constr_cache.coeffs
+    then normal_constr_cache.reusable <- false
+    else if coeffs == round_up_constr_cache.coeffs
+    then round_up_constr_cache.reusable <- false
+
+  let same_type_lookups (env1 : Env.t option) (env2 : Env.t option) =
+    match env1, env2 with
+    | None, None -> true
+    | Some env1, Some env2 -> Env.same_type_lookups env1 env2
+    | None, Some _ | Some _, None -> false
+
+  let same_env (env1 : Env.t option) (env2 : Env.t option) =
+    match env1, env2 with
+    | None, None -> true
+    | Some env1, Some env2 -> env1 == env2
+    | None, Some _ | Some _, None -> false
 
   let create_ctx ~(mode : mode) ~(env : Env.t option)
       ~(lookup_of_env : Env.t -> Path.t -> constr_decl) =
     TyTbl.clear global_ty_to_kind;
-    ConstrTbl.clear global_constr_to_coeffs;
-    { env;
-      lookup_of_env;
-      mode;
-      provenance = None;
-      ty_to_kind = global_ty_to_kind;
-      constr_to_coeffs = global_constr_to_coeffs
-    }
+    let cache = constr_cache_of_mode mode in
+    let same_lookup_of_env =
+      match cache.cache_lookup_of_env with
+      | Some cache_lookup_of_env -> cache_lookup_of_env == lookup_of_env
+      | None -> false
+    in
+    if
+      not
+        (cache.reusable && same_lookup_of_env
+        && same_type_lookups cache.cache_env env)
+    then (
+      ConstrTbl.clear cache.coeffs;
+      cache.cache_env <- env;
+      cache.cache_lookup_of_env <- Some lookup_of_env;
+      cache.reusable <- true;
+      cache.last_ctx <- None);
+    match cache.last_ctx with
+    | Some ctx when ctx.mode == mode && same_env ctx.env env -> ctx
+    | Some _ | None ->
+      let ctx =
+        { env;
+          lookup_of_env;
+          mode;
+          provenance = None;
+          ty_to_kind = global_ty_to_kind;
+          constr_to_coeffs = cache.coeffs
+        }
+      in
+      cache.last_ctx <- Some ctx;
+      ctx
 
-  let reset_for_mode (ctx : ctx) ~(mode : mode) : ctx = { ctx with mode }
+  (* [create_ctx ~mode ~env:(Some env) ~lookup_of_env], without allocating
+     when the last context can be reused. *)
+  let create_ctx_in_env ~(mode : mode) (env : Env.t)
+      ~(lookup_of_env : Env.t -> Path.t -> constr_decl) =
+    let cache = constr_cache_of_mode mode in
+    match cache.last_ctx with
+    | Some ({ env = Some ctx_env; _ } as ctx)
+      when cache.reusable && ctx_env == env && ctx.mode == mode
+           && ctx.lookup_of_env == lookup_of_env ->
+      TyTbl.clear global_ty_to_kind;
+      ctx
+    | Some _ | None -> create_ctx ~mode ~env:(Some env) ~lookup_of_env
+
+  let reset_for_mode (ctx : ctx) ~(mode : mode) : ctx =
+    if constr_cache_of_mode mode != constr_cache_of_mode ctx.mode
+    then mark_not_reusable ctx.constr_to_coeffs;
+    { ctx with mode }
+
+  (* The number of [constr_kind] computations in progress: types met during
+     them belong to declarations. *)
+  let constr_kind_depth = ref 0
+
+  let with_fresh_ty_to_kind (ctx : ctx) : ctx =
+    { ctx with ty_to_kind = TyTbl.create 1 }
 
   let with_on_var (ctx : ctx) ~(on_var : Types.type_expr -> unit) : ctx =
     { ctx with mode = Normal_except_vars on_var; ty_to_kind = TyTbl.create 1 }
@@ -313,31 +414,36 @@ module Solver = struct
     | Expanded_to_kconstr of Path.t
     | Expanded_to_layout of { implied_externality : Jkind_axis.Externality.t }
 
+  (* [expand_jkind_desc] of a [jkind_desc] that does not expand further. *)
+  let expanded_jkind_desc : type a l r.
+      implied_externality:(a -> Jkind_axis.Externality.t) ->
+      (a, l * r) Types.base_and_axes ->
+      Axis_lattice.t * (l * r) Types.with_bounds * expansion_resolution =
+   fun ~implied_externality jkind_desc ->
+    let lat = Jkind.Mod_bounds.to_axis_lattice jkind_desc.mod_bounds in
+    match jkind_desc.base with
+    | Types.Layout l ->
+      let implied_externality = implied_externality l in
+      let lat = Axis_lattice.meet_externality implied_externality lat in
+      lat, jkind_desc.with_bounds, Expanded_to_layout { implied_externality }
+    | Types.Kconstr (path, _, _) ->
+      lat, jkind_desc.with_bounds, Expanded_to_kconstr path
+
   let rec expand_jkind_desc : type a l r.
       implied_externality:(a -> Jkind_axis.Externality.t) ->
       ctx ->
       (a, l * r) Types.base_and_axes ->
       Axis_lattice.t * (l * r) Types.with_bounds * expansion_resolution =
    fun ~implied_externality ctx jkind_desc ->
-    let terminal () =
-      let lat = Jkind.Mod_bounds.to_axis_lattice jkind_desc.mod_bounds in
-      match jkind_desc.base with
-      | Types.Layout l ->
-        let implied_externality = implied_externality l in
-        let lat = Axis_lattice.meet_externality implied_externality lat in
-        lat, jkind_desc.with_bounds, Expanded_to_layout { implied_externality }
-      | Types.Kconstr (path, _, _) ->
-        lat, jkind_desc.with_bounds, Expanded_to_kconstr path
-    in
     match ctx.env with
-    | None -> terminal ()
+    | None -> expanded_jkind_desc ~implied_externality jkind_desc
     | Some env -> (
       match Jkind.Const.expand_once env jkind_desc with
       | Some jkind_const ->
         expand_jkind_desc
           ~implied_externality:Jkind_types.Layout.Const.implied_externality ctx
           jkind_const
-      | None -> terminal ())
+      | None -> expanded_jkind_desc ~implied_externality jkind_desc)
 
   (* CR jujacobs: we could optimize the join with masks you see below
      using a combined [Ldd.join_with_mask left mask right] operation. *)
@@ -358,6 +464,24 @@ module Solver = struct
 
   (** Fetch or compute the polynomial for constructor [c]. *)
   let rec constr_kind (ctx : ctx) ~(min_arity : int) (path : Path.t) :
+      Ldd.node * Ldd.node array =
+    incr constr_kind_depth;
+    match constr_kind_untracked ctx ~min_arity path with
+    | base_and_coeffs ->
+      decr constr_kind_depth;
+      (* Solve the greatest fixpoints of abstract types before anything can
+         take a snapshot, so that solving them is never undone and the
+         constructor kinds can be kept. *)
+      if !constr_kind_depth = 0 then Ldd.solve_pending ();
+      base_and_coeffs
+    | exception exn ->
+      let bt = Printexc.get_raw_backtrace () in
+      decr constr_kind_depth;
+      mark_not_reusable ctx.constr_to_coeffs;
+      Printexc.raise_with_backtrace exn bt
+
+  (* [constr_kind], without updating [constr_kind_depth]. *)
+  and constr_kind_untracked (ctx : ctx) ~(min_arity : int) (path : Path.t) :
       Ldd.node * Ldd.node array =
     (* Return placeholder nodes stored in [constr_to_coeffs] for recursion. *)
     match ConstrTbl.find_opt ctx.constr_to_coeffs path with
@@ -389,10 +513,13 @@ module Solver = struct
               | exception Not_found -> rigid_name ctx name
               | { jkind_manifest = None; _ } -> rigid_name ctx name
               | { jkind_manifest = Some jkind_const; _ } ->
+                (* Like [Ty] bodies, independent of the enclosing
+                   computation. *)
                 ckind_of_jkind_desc
                   ~implied_externality:
-                    Jkind_types.Layout.Const.implied_externality ctx jkind_const
-              ))
+                    Jkind_types.Layout.Const.implied_externality
+                  (with_fresh_ty_to_kind ctx)
+                  jkind_const))
           | Atom { constr = other_path; arg_index } ->
             if Path.same other_path path
             then rigid_name ctx name
@@ -418,6 +545,11 @@ module Solver = struct
         ConstrTbl.replace ctx.constr_to_coeffs path res;
         res
       | Ty { args = params; kind = body; abstract } ->
+        (* The body's kind must not depend on the enclosing computation's
+           [ty_to_kind], which may give other kinds to [params] (e.g. those of
+           an unboxed version, which shares them), so that it can be kept in
+           [constr_to_coeffs]. *)
+        let ctx = with_fresh_ty_to_kind ctx in
         let base_var = Ldd.new_var () in
         let coeff_vars =
           Array.init (List.length params) (fun _ -> Ldd.new_var ())
@@ -514,17 +646,22 @@ module Solver = struct
       constr_kind constr_ctx ~min_arity:(List.length args) path
     in
     let base = self_provenance base in
-    let rec loop acc remaining i =
-      if i = Array.length coeffs
-      then acc
-      else
-        match remaining with
-        | arg :: rest ->
-          let arg_kind = kind ~use_tables:true arg_ctx arg in
-          loop (Ldd.join acc (Ldd.meet arg_kind coeffs.(i))) rest (i + 1)
-        | [] -> failwith "Missing arg"
-    in
-    loop base args 0
+    constr_args_kind ~arg_ctx coeffs base args 0
+
+  (* [acc] joined with each argument's kind, met with its coefficient, from
+     the [i]-th. *)
+  and constr_args_kind ~arg_ctx (coeffs : Ldd.node array) (acc : Ldd.node)
+      (args : Types.type_expr list) (i : int) : Ldd.node =
+    if i = Array.length coeffs
+    then acc
+    else
+      match args with
+      | arg :: rest ->
+        let arg_kind = kind ~use_tables:true arg_ctx arg in
+        constr_args_kind ~arg_ctx coeffs
+          (Ldd.join acc (Ldd.meet arg_kind coeffs.(i)))
+          rest (i + 1)
+      | [] -> failwith "Missing arg"
 
   (* Converting surface jkinds to solver ckinds. *)
   and ckind_of_jkind_desc : type a l r.
@@ -545,13 +682,16 @@ module Solver = struct
         Ldd.meet base_mod_bounds atom
     in
     let result =
-      Jkind.With_bounds.to_seq with_bounds
-      |> Seq.fold_left
-           (fun acc (ty, bound_info) ->
-             let mask = bound_info.Types.With_bounds_type_info.bounds_mask in
-             let ty_kind = kind ~use_tables:true ctx ty in
-             Ldd.join acc (Ldd.meet (Ldd.const mask) ty_kind))
-           base
+      match with_bounds with
+      | Types.No_with_bounds -> base
+      | Types.With_bounds _ ->
+        Jkind.With_bounds.to_seq with_bounds
+        |> Seq.fold_left
+             (fun acc (ty, bound_info) ->
+               let mask = bound_info.Types.With_bounds_type_info.bounds_mask in
+               let ty_kind = kind ~use_tables:true ctx ty in
+               Ldd.join acc (Ldd.meet (Ldd.const mask) ty_kind))
+             base
     in
     (* The with-bounds join can raise externality above the bound implied by
        the layout. *)
@@ -587,6 +727,8 @@ module Solver = struct
   (** Compute the kind for [t]. *)
   and kind ?(check_principality = true) ~use_tables (ctx : ctx)
       (ty : Types.type_expr) : Ldd.node =
+    if !constr_kind_depth > 0 && Types.get_level ty <> Btype.generic_level
+    then mark_not_reusable ctx.constr_to_coeffs;
     let check_principality =
       match ctx.mode with
       | Normal | Normal_except_vars _ | Round_up -> check_principality
@@ -638,13 +780,21 @@ module Solver = struct
        Provenance is attached only to the contribution introduced by this
        node, not to recursive child contributions. *)
     let desc = Types.get_desc ty in
-    let self_provenance, child_ctx =
-      match desc with
-      | Types.Tlink _ | Types.Tsubst _ | Types.Trepr _ | Types.Tpoly _
-      | Types.Tmod _ | Types.Tfield _ | Types.Tnil ->
-        Fun.id, ctx
-      | _ -> provenance_and_child_ctx ctx ty
-    in
+    match ctx.provenance with
+    | None -> kind_of_desc ctx ty desc ~self_provenance:Fun.id ~child_ctx:ctx
+    | Some _ ->
+      let self_provenance, child_ctx =
+        match desc with
+        | Types.Tlink _ | Types.Tsubst _ | Types.Trepr _ | Types.Tpoly _
+        | Types.Tmod _ | Types.Tfield _ | Types.Tnil ->
+          Fun.id, ctx
+        | _ -> provenance_and_child_ctx ctx ty
+      in
+      kind_of_desc ctx ty desc ~self_provenance ~child_ctx
+
+  (* [kind_uncached] for [ty], whose description is [desc]. *)
+  and kind_of_desc (ctx : ctx) (ty : Types.type_expr) (desc : Types.type_desc)
+      ~(self_provenance : Ldd.node -> Ldd.node) ~(child_ctx : ctx) : Ldd.node =
     match desc with
     | Types.Tvar { name = _name; jkind }
     | Types.Tivar { name = _name; jkind; ivar = _ } ->
@@ -757,7 +907,9 @@ module Solver = struct
   let constr_kind_poly (ctx : ctx) (c : Path.t) : Ldd.node * Ldd.node array =
     let base, coeffs = constr_kind ctx ~min_arity:0 c in
     Ldd.solve_pending ();
-    base, coeffs
+    (* [coeffs] may be kept in the constructor cache, and callers such as
+       [constructor_ikind] update the result in place. *)
+    base, Array.copy coeffs
 
   let round_up (k : Ldd.node) : Axis_lattice.t = Ldd.round_up k
 end
@@ -1447,10 +1599,15 @@ let lookup_of_env ~(env : Env.t) (path : Path.t) : Solver.constr_decl =
          path ikind_msg);
     ikind
 
-(* Package the above into a full evaluation context. *)
+let solver_lookup_of_env env path = lookup_of_env ~env path
+
+(* Package the above into a full evaluation context. The lookup function is
+   always the same closure, so that contexts can share constructor kinds. *)
 let create_ctx ~(mode : Solver.mode) ~(env : Env.t option) =
-  Solver.create_ctx ~mode ~env ~lookup_of_env:(fun env path ->
-      lookup_of_env ~env path)
+  Solver.create_ctx ~mode ~env ~lookup_of_env:solver_lookup_of_env
+
+let create_ctx_in_env ~(mode : Solver.mode) (env : Env.t) =
+  Solver.create_ctx_in_env ~mode env ~lookup_of_env:solver_lookup_of_env
 
 let normalize ~(env : Env.t option) (jkind : Types.jkind_l) : Ldd.node =
   let ctx = create_ctx ~mode:Solver.Normal ~env in
@@ -1780,12 +1937,12 @@ let crossing_of_jkind ~(context : Jkind.jkind_context) env
     | Types.Layout _ when with_bounds_is_empty jkind.jkind.with_bounds ->
       Jkind.get_mode_crossing ~context env jkind
     | _ ->
-      let ctx = create_ctx ~mode:Solver.Round_up ~env:(Some env) in
+      let ctx = create_ctx_in_env ~mode:Solver.Round_up env in
       let lat = Solver.round_up (Solver.ckind_of_jkind ctx jkind) in
       Axis_lattice.to_mode_crossing lat
 
 let rounded_up_kind env ty =
-  let ctx = create_ctx ~mode:Solver.Round_up ~env:(Some env) in
+  let ctx = create_ctx_in_env ~mode:Solver.Round_up env in
   Solver.normalize (Solver.kind ~use_tables:false ctx ty)
 
 let round_up_type env (ty : Types.type_expr) : Axis_lattice.t =
@@ -1823,13 +1980,11 @@ module Placeholder = struct
       ~cancel:(fun () ->
         Misc.fatal_error "Ikind.Placeholder.upon_resolved: cancelled")
 
-  let upon_resolved_all ts ~run =
-    let rec loop ts =
-      match ts with
-      | [] -> run ()
-      | t :: ts -> upon_resolved t ~run:(fun () -> loop ts)
-    in
-    loop ts
+  let rec upon_resolved_all ts ~run =
+    match ts with
+    | [] -> run ()
+    | [t] -> upon_resolved t ~run
+    | t :: ts -> upon_resolved t ~run:(fun () -> upon_resolved_all ts ~run)
 
   module Ctx = struct
     (** The placeholders of one [upon_crossing_of_type], by solver variable.
@@ -1840,16 +1995,19 @@ module Placeholder = struct
         belongs to, which stays true. A placeholder created in a backtracked
         snapshot becomes unreachable from any kind, so its entry is never looked
         up again. *)
-    type nonrec t = { by_ldd_var_tbl : (Ldd.Var_id.t, t) Hashtbl.t }
+    type nonrec t = { mutable placeholders : t list }
+    (* A crossing usually has few placeholders, so a list is cheaper than a
+       table. *)
 
-    let create () = { by_ldd_var_tbl = Hashtbl.create 8 }
+    let create () = { placeholders = [] }
 
-    let add t p = Hashtbl.add t.by_ldd_var_tbl (Ldd.var_id p.ldd_var) p
+    let add_all t ps = t.placeholders <- List.rev_append ps t.placeholders
 
-    let find_by_ldd_var t ldd_var =
-      match Hashtbl.find_opt t.by_ldd_var_tbl (Ldd.var_id ldd_var) with
-      | Some t -> t
-      | None -> Misc.fatal_error "Ikind.Placeholder.Ctx.find_by_ldd_var"
+    let rec find ldd_var = function
+      | [] -> Misc.fatal_error "Ikind.Placeholder.Ctx.find_by_ldd_var"
+      | p :: ps -> if p.ldd_var == ldd_var then p else find ldd_var ps
+
+    let find_by_ldd_var t ldd_var = find ldd_var t.placeholders
 
     let dependencies_of_kind t kind =
       let deps = ref [] in
@@ -1868,64 +2026,84 @@ module Placeholder = struct
           Misc.fatal_error "Ikind.Placeholder.solve: resolved twice")
 end
 
-(* [kind_with_new_placeholders env ty] is [(kind, created)]: [ty]'s kind with
-   each unsolved type variable's kind replaced by a new placeholder, and those
-   placeholders, in creation order. They are not registered or solved yet. *)
+(* The placeholders created by the last [kind_with_new_placeholders], most
+   recent first. They are not reused by other calls: a call may run in a
+   snapshot that is later backtracked. Throwing away the placeholders avoids
+   the complexity of undo operations on [pctx]. *)
+let new_placeholders : Placeholder.t list ref = ref []
+
+let rec find_new_placeholder type_var : Placeholder.t list -> Placeholder.t =
+  function
+  | [] -> raise_notrace Not_found
+  | p :: ps ->
+    if Types.eq_type p.type_var type_var
+    then p
+    else find_new_placeholder type_var ps
+
+let new_placeholder_kind_of_var type_var =
+  let p =
+    match find_new_placeholder type_var !new_placeholders with
+    | p -> p
+    | exception Not_found ->
+      let p = Placeholder.create type_var in
+      new_placeholders := p :: !new_placeholders;
+      p
+  in
+  Ldd.node_of_var p.ldd_var
+
+(* A constant, so that contexts in this mode can be reused. *)
+let round_up_except_new_placeholders =
+  Solver.Round_up_except_vars new_placeholder_kind_of_var
+
+(* [kind_with_new_placeholders env ty] is [ty]'s kind with each unsolved type
+   variable's kind replaced by a new placeholder. The caller must take those
+   placeholders with [take_new_placeholders] straight away. They are not
+   registered or solved yet. *)
 let kind_with_new_placeholders env (ty : Types.type_expr) =
-  (* Placeholders created by [kind]. They are not reused by other calls:
-     this call may run in a snapshot that is later backtracked. Throwing
-     away the placeholders avoids the complexity of undo operations on [pctx].
-     The table is only allocated if [ty] has an unsolved type variable. *)
-  let by_type_var = lazy (Btype.TypeHash.create 4) in
-  let created = ref [] in
-  let kind_of_var type_var =
-    let by_type_var = Lazy.force by_type_var in
-    let p : Placeholder.t =
-      match Btype.TypeHash.find_opt by_type_var type_var with
-      | Some p -> p
-      | None ->
-        let p = Placeholder.create type_var in
-        Btype.TypeHash.add by_type_var type_var p;
-        created := p :: !created;
-        p
-    in
-    Ldd.node_of_var p.ldd_var
-  in
-  let ctx =
-    create_ctx ~mode:(Solver.Round_up_except_vars kind_of_var) ~env:(Some env)
-  in
-  let kind = Solver.normalize (Solver.kind ~use_tables:false ctx ty) in
-  kind, List.rev !created
+  new_placeholders := [];
+  let ctx = create_ctx_in_env ~mode:round_up_except_new_placeholders env in
+  Solver.normalize (Solver.kind ~use_tables:false ctx ty)
 
-(* [kind_with_placeholders env pctx ty] is [(kind, deps)]: [ty]'s kind with
-   each unsolved type variable's kind replaced by a placeholder, and the
-   placeholders (of this or nested calls, registered in [pctx]) that [kind]
-   still mentions. The crossing is known once all of [deps] are resolved. *)
-let rec kind_with_placeholders env pctx (ty : Types.type_expr) =
-  let kind, created = kind_with_new_placeholders env ty in
-  solve_new_placeholders env pctx kind created
+(* The placeholders created by the last [kind_with_new_placeholders], most
+   recent first. *)
+let take_new_placeholders () =
+  let created_rev = !new_placeholders in
+  new_placeholders := [];
+  created_rev
 
-(* [solve_new_placeholders env pctx kind created] registers the placeholders
-   [created] for [kind] in [pctx] and solves them, returning [(kind, deps)]
-   as for [kind_with_placeholders]. *)
-and solve_new_placeholders env pctx kind (created : Placeholder.t list) =
-  match created with
+(* [solve_new_placeholders env pctx ~kind created_rev] registers the
+   placeholders [created_rev] (most recent first) for [kind] in [pctx] and
+   solves them, returning the placeholders (of this or nested calls,
+   registered in [pctx]) that [kind] still mentions. The crossing is known once
+   all of them are resolved. *)
+let rec solve_new_placeholders env pctx ~kind (created_rev : Placeholder.t list)
+    =
+  match created_rev with
   | [] ->
     (* [kind] can only mention placeholders created for it. *)
-    kind, []
+    []
   | _ :: _ ->
-    List.iter (Placeholder.Ctx.add pctx) created;
+    Placeholder.Ctx.add_all pctx created_rev;
     (* Only solve new placeholders once [kind] is computed: solving turns
        their type variables into [Tivar]s, and a handler may run immediately
        and re-enter the solver. Dependencies are computed afterwards, as such a
        handler may already have solved some placeholders. *)
-    List.iter (solve_placeholder env pctx) created;
-    kind, Placeholder.Ctx.dependencies_of_kind pctx kind
+    solve_placeholders_in_creation_order env pctx created_rev;
+    Placeholder.Ctx.dependencies_of_kind pctx kind
+
+and solve_placeholders_in_creation_order env pctx = function
+  | [] -> ()
+  | p :: ps ->
+    solve_placeholders_in_creation_order env pctx ps;
+    solve_placeholder env pctx p
 
 and solve_placeholder env pctx (p : Placeholder.t) =
   let type_var = p.type_var in
   let run _ =
-    let kind, deps = kind_with_placeholders env pctx type_var in
+    let kind = kind_with_new_placeholders env type_var in
+    let deps =
+      solve_new_placeholders env pctx ~kind (take_new_placeholders ())
+    in
     Placeholder.solve p kind ~deps
   in
   let default () =
@@ -1936,14 +2114,14 @@ and solve_placeholder env pctx (p : Placeholder.t) =
 
 let upon_crossing_of_type env (ty : Types.type_expr) ~cross ~later =
   let crossing kind = Axis_lattice.to_mode_crossing (Ldd.round_up kind) in
-  let kind, created = kind_with_new_placeholders env ty in
-  match created with
+  let kind = kind_with_new_placeholders env ty in
+  match take_new_placeholders () with
   | [] -> cross (crossing kind)
-  | _ :: _ -> (
+  | _ :: _ as created_rev -> (
     let pctx = Placeholder.Ctx.create () in
-    match solve_new_placeholders env pctx kind created with
-    | kind, [] -> cross (crossing kind)
-    | kind, deps ->
+    match solve_new_placeholders env pctx ~kind created_rev with
+    | [] -> cross (crossing kind)
+    | deps ->
       let result, ~run = later () in
       Placeholder.upon_resolved_all deps ~run:(fun () ->
           run (cross (crossing kind)));

@@ -585,7 +585,8 @@ let[@inline] is_at_least (type a) (extn : a t) (value : a) =
   | Omnidirectionality -> (
     match !omnidirectionality with
     | None -> false
-    | Some level -> Omnidirectionality.Scheduler_policy.compare level value >= 0)
+    | Some level -> Omnidirectionality.Scheduler_policy.compare level value >= 0
+    )
   | _ -> is_at_least_slow extn value
 
 let[@inline] is_enabled (type a) (extn : a t) =

@@ -1756,6 +1756,30 @@ let find_type_descrs p env =
   (find_type_data p env Path.Set.empty ~ignore_local_constraints:false)
     .tda_descriptions
 
+(* Lookups by identifier ([find_same]) skip locks, and the innermost ones,
+   which bind nothing, are added for every closure: skip them too. *)
+let rec idtbl_without_locks (tbl : _ IdTbl.t) =
+  match tbl.layer with
+  | Lock { next; _ } when tbl.current == Ident.empty -> idtbl_without_locks next
+  | Open _ | Map _ | Lock _ | Nothing -> tbl
+
+let rec tycomptbl_without_locks (tbl : _ TycompTbl.t) =
+  match tbl.layer with
+  | Lock { next; _ } when tbl.current == Ident.empty ->
+      tycomptbl_without_locks next
+  | Open _ | Lock _ | Nothing -> tbl
+
+let same_type_lookups env1 env2 =
+  env1 == env2
+  || idtbl_without_locks env1.types == idtbl_without_locks env2.types
+     && idtbl_without_locks env1.modules == idtbl_without_locks env2.modules
+     && tycomptbl_without_locks env1.constrs
+        == tycomptbl_without_locks env2.constrs
+     && env1.jkinds == env2.jkinds
+     && env1.local_constraints == env2.local_constraints
+     && Int.equal env1.stage env2.stage
+     && Int.equal env1.persistent_scope env2.persistent_scope
+
 let find_jkind p env =
   match p with
   | Pident id -> (IdTbl.find_same id env.jkinds).jkda_declaration
