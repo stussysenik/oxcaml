@@ -1868,23 +1868,25 @@ module Placeholder = struct
           Misc.fatal_error "Ikind.Placeholder.solve: resolved twice")
 end
 
-(* [kind_with_placeholders env pctx ty] is [(kind, deps)]: [ty]'s kind with
-   each unsolved type variable's kind replaced by a placeholder, and the
-   placeholders (of this or nested calls, registered in [pctx]) that [kind]
-   still mentions. The crossing is known once all of [deps] are resolved. *)
-let rec kind_with_placeholders env pctx (ty : Types.type_expr) =
+(* [kind_with_new_placeholders env ty] is [(kind, created)]: [ty]'s kind with
+   each unsolved type variable's kind replaced by a new placeholder, and those
+   placeholders, in creation order. They are not registered or solved yet. *)
+let kind_with_new_placeholders env (ty : Types.type_expr) =
   (* Placeholders created by [kind]. They are not reused by other calls:
      this call may run in a snapshot that is later backtracked. Throwing
-     away the placeholders avoids the complexity of undo operations on [pctx]. *)
-  let created = Btype.TypeHash.create 4 in
+     away the placeholders avoids the complexity of undo operations on [pctx].
+     The table is only allocated if [ty] has an unsolved type variable. *)
+  let by_type_var = lazy (Btype.TypeHash.create 4) in
+  let created = ref [] in
   let kind_of_var type_var =
+    let by_type_var = Lazy.force by_type_var in
     let p : Placeholder.t =
-      match Btype.TypeHash.find_opt created type_var with
+      match Btype.TypeHash.find_opt by_type_var type_var with
       | Some p -> p
       | None ->
         let p = Placeholder.create type_var in
-        Placeholder.Ctx.add pctx p;
-        Btype.TypeHash.add created type_var p;
+        Btype.TypeHash.add by_type_var type_var p;
+        created := p :: !created;
         p
     in
     Ldd.node_of_var p.ldd_var
@@ -1893,12 +1895,32 @@ let rec kind_with_placeholders env pctx (ty : Types.type_expr) =
     create_ctx ~mode:(Solver.Round_up_except_vars kind_of_var) ~env:(Some env)
   in
   let kind = Solver.normalize (Solver.kind ~use_tables:false ctx ty) in
-  (* Only solve new placeholders once [kind] is computed: solving turns
-     their type variables into [Tivar]s, and a handler may run immediately and
-     re-enter the solver. Dependencies are computed afterwards, as such a
-     handler may already have solved some placeholders. *)
-  Btype.TypeHash.iter (fun _ p -> solve_placeholder env pctx p) created;
-  kind, Placeholder.Ctx.dependencies_of_kind pctx kind
+  kind, List.rev !created
+
+(* [kind_with_placeholders env pctx ty] is [(kind, deps)]: [ty]'s kind with
+   each unsolved type variable's kind replaced by a placeholder, and the
+   placeholders (of this or nested calls, registered in [pctx]) that [kind]
+   still mentions. The crossing is known once all of [deps] are resolved. *)
+let rec kind_with_placeholders env pctx (ty : Types.type_expr) =
+  let kind, created = kind_with_new_placeholders env ty in
+  solve_new_placeholders env pctx kind created
+
+(* [solve_new_placeholders env pctx kind created] registers the placeholders
+   [created] for [kind] in [pctx] and solves them, returning [(kind, deps)]
+   as for [kind_with_placeholders]. *)
+and solve_new_placeholders env pctx kind (created : Placeholder.t list) =
+  match created with
+  | [] ->
+    (* [kind] can only mention placeholders created for it. *)
+    kind, []
+  | _ :: _ ->
+    List.iter (Placeholder.Ctx.add pctx) created;
+    (* Only solve new placeholders once [kind] is computed: solving turns
+       their type variables into [Tivar]s, and a handler may run immediately
+       and re-enter the solver. Dependencies are computed afterwards, as such a
+       handler may already have solved some placeholders. *)
+    List.iter (solve_placeholder env pctx) created;
+    kind, Placeholder.Ctx.dependencies_of_kind pctx kind
 
 and solve_placeholder env pctx (p : Placeholder.t) =
   let type_var = p.type_var in
@@ -1914,14 +1936,18 @@ and solve_placeholder env pctx (p : Placeholder.t) =
 
 let upon_crossing_of_type env (ty : Types.type_expr) ~cross ~later =
   let crossing kind = Axis_lattice.to_mode_crossing (Ldd.round_up kind) in
-  let pctx = Placeholder.Ctx.create () in
-  match kind_with_placeholders env pctx ty with
-  | kind, [] -> cross (crossing kind)
-  | kind, deps ->
-    let result, ~run = later () in
-    Placeholder.upon_resolved_all deps ~run:(fun () ->
-        run (cross (crossing kind)));
-    result
+  let kind, created = kind_with_new_placeholders env ty in
+  match created with
+  | [] -> cross (crossing kind)
+  | _ :: _ -> (
+    let pctx = Placeholder.Ctx.create () in
+    match solve_new_placeholders env pctx kind created with
+    | kind, [] -> cross (crossing kind)
+    | kind, deps ->
+      let result, ~run = later () in
+      Placeholder.upon_resolved_all deps ~run:(fun () ->
+          run (cross (crossing kind)));
+      result)
 
 type sub_or_intersect = Jkind.sub_or_intersect
 
