@@ -2768,7 +2768,8 @@ end = struct
           let k = Witness.Probe { name; handler_code_sym } in
           transform_call t ~next ~exn handler_code_sym k ~desc dbg
         | Call { op; _ } -> transform_func_call t ~next ~exn op dbg
-        | Call_no_return op -> transform_func_call t ~next:Value.bot ~exn op dbg
+        | Call_no_return op ->
+          transform_func_call t ~next:Value.normal_return ~exn op dbg
         | Invalid _ -> next
 
       let terminator next ~exn (i : Cfg.terminator Cfg.instruction) t =
