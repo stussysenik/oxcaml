@@ -13552,8 +13552,10 @@ let type_representable_expression ~why env sexp =
   let exp = type_expression env jkind sexp in
   exp, sort
 
+(* External entry point (e.g. compiler-libs users). *)
 let type_expression env sexp =
-  type_expression env (Jkind.Builtin.any ~why:Type_expression_call) sexp
+  Typing_scheduler.Monitor.root (fun () ->
+    type_expression env (Jkind.Builtin.any ~why:Type_expression_call) sexp)
 
 (* Error report *)
 
